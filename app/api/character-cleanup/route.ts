@@ -1,62 +1,97 @@
+import Replicate from "replicate";
+
 export async function POST(req: Request) {
   try {
-    const { imageBase64, gender } = await req.json()
+    const body = await req.json();
+    const gender = body?.gender || "male";
 
-    if (!imageBase64) {
-      return Response.json({ error: "No image provided" }, { status: 400 })
-    }
-
-    if (!process.env.HUGGINGFACE_API_KEY) {
+    if (!process.env.REPLICATE_API_TOKEN) {
       return Response.json(
-        { error: "HuggingFace API key missing" },
+        { error: "Replicate API token missing" },
         { status: 500 }
-      )
+      );
     }
+
+    const replicate = new Replicate({
+      auth: process.env.REPLICATE_API_TOKEN,
+    });
 
     const clothing =
       gender === "female"
-        ? "black top and black lower"
-        : "black t-shirt and black lower"
+        ? "black top and black pants"
+        : "black t-shirt and black pants";
 
     const prompt = `
-Ultra realistic full body studio photograph of a person standing straight,
-wearing ${clothing},
-plain white studio background,
-soft professional studio lighting,
-high detail,
-fashion photography,
-head to toe visible.
-`
+Professional studio fashion photograph.
+Full body person wearing ${clothing}.
+Plain white studio background.
+Soft lighting.
+Ultra realistic photography.
+`;
 
-    const response = await fetch(
-      "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.HUGGINGFACE_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          inputs: prompt,
-        }),
-      }
-    )
+    const output: any = await replicate.run("qwen/qwen-image", {
+      input: {
+        prompt,
+        guidance: 4,
+        num_inference_steps: 50,
+      },
+    });
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      console.error("HuggingFace error:", errorText)
-      return Response.json(
-        { error: "HF_GENERATION_FAILED" },
-        { status: 500 }
-      )
+    console.log("Replicate output:", output);
+
+    let imageUrl: string | null = null;
+
+    // Case 1: string URL
+    if (typeof output === "string") {
+      imageUrl = output;
     }
 
-    const imageBuffer = await response.arrayBuffer()
-    const base64Image = Buffer.from(imageBuffer).toString("base64")
+    // Case 2: array
+    if (Array.isArray(output)) {
+      if (typeof output[0] === "string") {
+        imageUrl = output[0];
+      }
+      if (output[0]?.url) {
+        imageUrl = output[0].url;
+      }
+    }
 
-    return Response.json({ image: base64Image })
+    // Case 3: stream
+    if (output?.getReader) {
+      const reader = output.getReader();
+      const chunks: Uint8Array[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+
+      const buffer = Buffer.concat(chunks);
+      const base64 = buffer.toString("base64");
+
+      return Response.json({
+        image: `data:image/png;base64,${base64}`,
+      });
+    }
+
+    if (!imageUrl) {
+      return Response.json(
+        { error: "AI did not return image." },
+        { status: 500 }
+      );
+    }
+
+    return Response.json({
+      image: imageUrl,
+    });
+
   } catch (error) {
-    console.error("HuggingFace error:", error)
-    return Response.json({ error: "AI failed" }, { status: 500 })
+    console.error("Replicate error:", error);
+
+    return Response.json(
+      { error: "AI generation failed" },
+      { status: 500 }
+    );
   }
 }
